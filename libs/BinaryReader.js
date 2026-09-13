@@ -7,33 +7,36 @@ export class BinaryReader {
         this.position   = 0;
     }
 
+    get remaining() {
+        return this.length - this.position;
+    }
+
+    ensureRemaining(count) {
+        if(!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(this.position) || this.position < 0 || count > this.remaining) {
+            throw new Error(`Unable to Read ${count} byte(s); got ${this.remaining}.`);
+        }
+    }
+
     setPosition(position) {
+        if(!Number.isSafeInteger(position) || position < 0 || position > this.length) {
+            throw new Error(`Invalid position: ${position}.`);
+        }
         this.position = position;
     }
 
     ReadByte() {
-        if (this.position >= this.buf.length) {
-            throw new Error("Unexpected end of stream.");
-        }
-        return this.buf[this.position++];
+        return this.ReadUInt8();
     }
 
     Read(byte, func) {
-        if(this.buf.length < (this.position + byte)) {
-            return 0;
-        }
-
-        let value = this.buf[func](this.position);
+        this.ensureRemaining(byte);
+        const value = this.buf[func](this.position);
         this.position += byte;
-
         return value;
-    }     
+    }
 
     ReadBytes(count) {
-        if (count === 0) return Buffer.alloc(0);
-        if (this.position + count > this.buf.length) {
-            throw new Error(`Unable to Read ${count} byte(s); got ${this.remaining}.`);
-        }
+        this.ensureRemaining(count);
         const slice = this.buf.subarray(this.position, this.position + count);
         this.position += count;
         return slice;
@@ -68,9 +71,6 @@ export class BinaryReader {
         return this.Read(2, this.isBig ? 'readInt16BE' : 'readInt16LE');
     }
 
-    ReadUInt16() {
-        return this.Read(2, this.isBig ? 'readUInt16BE' : 'readUInt16LE');
-    }
 
     ReadInt32() {
         return this.Read(4, this.isBig ? 'readInt32BE' : 'readInt32LE');
@@ -81,9 +81,7 @@ export class BinaryReader {
     }
 
     ReadSingle() {
-        const b = this.ReadBytes(4);
-        // C# hace reverse si es LittleEndian, indicando que el stream original es BigEndian
-        return b.ReadFloatBE(0);
+        return this.ReadFloat();
     }
 
     ReadDouble() {

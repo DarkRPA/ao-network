@@ -33,96 +33,89 @@ export class AODecoder {
         };
 
         this.Deserializer = new Protocol16.Protocol18Deserializer();
-        this._pendingSegments = {};
+        this._pendingSegments = new Map();
+        this._completedSegments = new Map();
+        this._pendingSegmentBytes = 0;
+        this.maxSegmentLength = 16 * 1024 * 1024;
+        this.maxFragmentCount = 16 * 1024;
+        this.maxPendingSegments = 256;
+        this.maxPendingSegmentBytes = 64 * 1024 * 1024;
+        this.segmentTimeout = 15000;
     }
 
-    packetHandler(buf) {
-        if(this.debug){
-            console.log("PACKET_HANDLER: ", buf.position);
-        }
-        if(buf.length < this.photonHeaderLength) {
+    packetHandler(buf, connection = "") {
+        this.cleanupSegments();
+        if(buf.length < this.photonHeaderLength) return;
+        const p = new BinaryReader(buf);
+        const peerId = p.ReadUInt16();
+        const flags = p.ReadByte();
+        const commandCount = p.ReadByte();
+        const timestamp = p.ReadUInt32();
+        const challenge = p.ReadUInt32();
+
+        if(flags === 1) {
+            if(this.debug) console.log("Encrypted packages are not supported");
             return;
         }
 
-        let p = new BinaryReader(buf);
-
-        const peerId        = p.ReadUInt16();
-        const flags         = p.ReadByte();
-        const commandCount  = p.ReadByte();
-        const timestamp     = p.ReadUInt32();
-        const challenge     = p.ReadUInt32();
-
-        const isEncrypted = flags == 1;
-        const isCrcEnabled = flags == 204;
-
-        if(this.debug){
-            console.log("AFTER BINARY READER: ", buf.position, p.position, peerId, flags, commandCount, timestamp, challenge);
-        }
-
-        if(isEncrypted) {
-            if(this.debug === true) {
-                console.log(`Encrypted packages are not supported`);
+        if(flags === 204) {
+            if(p.remaining < 4) return;
+            const crc = p.ReadUInt32();
+            if(crc !== this.calculateCrc(buf)) {
+                if(this.debug) console.log("Invalid Photon CRC.");
+                return;
             }
-            return;
         }
 
         for(let commandIdx = 0; commandIdx < commandCount; commandIdx++) {
-            if(this.debug){
-                console.log("COMMAND LOOP: ", commandIdx, commandCount, "POSITION: ", p.position);
-            }
             try {
-                this.handleCommand(p);
+                this.handleCommand(p, { connection, peerId, challenge });
             } catch (error) {
-                console.log(error);
-                // Si aún con las correcciones falla, intentamos skipear (ya no debería pasar)
-                // this.trySkipCommand(p);
+                // Sin una longitud válida no conocemos dónde empieza el siguiente comando.
+                if(this.debug) console.log(error);
+                break;
             }
         }
     }
 
-    handleCommand(p) {
-        if(this.debug){
-            console.log("HANDLE COMMAND START: ", "POSITION: ", p.position);
-        }
-        
-        let actualPosition = p.position;
-        const commandType       = p.ReadUInt8();
-        const channelId         = p.ReadUInt8();
-        const commandFlags      = p.ReadUInt8();
-        const unkBytes          = p.ReadUInt8();
-        let commandLength       = p.ReadUInt32();
-        const sequenceNumber    = p.ReadUInt32();
-
-        if(this.debug){
-            console.log("HANDLE COMMAND POST READ: ", "POSITION: ", p.position, commandType, channelId, commandFlags, unkBytes, commandLength, sequenceNumber);
-        }
-
-        // Evitamos que un tamaño corrupto lance un error o cause bucles infinitos
-        if(commandLength < this.commandHeaderLength) {
-            if(this.debug) console.log("Invalid command length!");
-            return;
-        }
-
-        commandLength -= this.commandHeaderLength;
-
-        // CORRECCIÓN PRINCIPAL: No usar return anticipado sin sumar al puntero.
-        // Si el comando no nos interesa (ej. Acknowledge), pasamos por el 'else' y 
-        // garantizamos que 'p.position += commandLength' se ejecute.
-        
-        if(commandType == this.commandType.SendReliable || commandType == this.commandType.SendUnreliable) {
-            if(commandType == this.commandType.SendUnreliable) {
-                p.position += 4;
-                commandLength -= 4;
+    calculateCrc(buffer) {
+        let result = 0xFFFFFFFF;
+        for(let i = 0; i < buffer.length; i++) {
+            // El campo CRC ocupa los cuatro bytes posteriores a la cabecera Photon.
+            const value = i >= this.photonHeaderLength && i < this.photonHeaderLength + 4 ? 0 : buffer[i];
+            result ^= value;
+            for(let bit = 0; bit < 8; bit++) {
+                result = (result >>> 1) ^ ((result & 1) !== 0 ? 0xEDB88320 : 0);
             }
+        }
+        return result >>> 0;
+    }
 
-            this.handleSendReliable(p, commandLength);
+    handleCommand(p, context = {}) {
+        p.ensureRemaining(this.commandHeaderLength);
+        const commandStart = p.position;
+        const commandType = p.ReadUInt8();
+        const channelId = p.ReadUInt8();
+        const commandFlags = p.ReadUInt8();
+        const unkBytes = p.ReadUInt8();
+        const commandLength = p.ReadUInt32();
+        const sequenceNumber = p.ReadUInt32();
+
+        if(commandLength < this.commandHeaderLength || commandLength > p.length - commandStart) {
+            throw new Error("Invalid command length.");
         }
-        else if(commandType == this.commandType.SendFragment) {
-            this.handleSendFragment(p, commandLength);
-        }
-        else {
-            // Skips Disconnect, Ping, Acknowledge y los salta correctamente.
-            p.position += commandLength;
+
+        // Aislamos el comando antes de deserializar: un fallo no invade el siguiente.
+        const payload = new BinaryReader(p.ReadBytes(commandLength - this.commandHeaderLength));
+        try {
+            if(commandType === this.commandType.SendReliable || commandType === this.commandType.SendUnreliable) {
+                if(commandType === this.commandType.SendUnreliable) payload.ReadUInt32();
+                this.handleSendReliable(payload, payload.remaining);
+            } else if(commandType === this.commandType.SendFragment) {
+                this.handleSendFragment(payload, payload.remaining, { ...context, channelId });
+            }
+        } catch (error) {
+            if(this.debug) console.log(error);
         }
     }
 
@@ -133,9 +126,9 @@ export class AODecoder {
     findCorrectLengthOfCommand(p, startingPoint){
         let internalCounter = p.position;
         let found = false;
-        let result = 0;
+        let result = -1;
 
-        while(!found){
+        while(!found && internalCounter >= 0 && internalCounter + 3 < p.length){
             if((p.buf[internalCounter] == this.commandType.SendFragment || p.buf[internalCounter] == this.commandType.SendReliable || p.buf[internalCounter] == this.commandType.SendUnreliable) && (p.buf[internalCounter + 3] == 0)){
                 found = true;
                 result = (internalCounter - startingPoint);
@@ -148,50 +141,32 @@ export class AODecoder {
     }
 
     handleSendReliable(p, commandLength) {
-        if(this.debug){
-            console.log("HANDLE SEND RELIABLE START: ", "POSITION: ", p.position, commandLength);
-        }
+        if(commandLength < 2) throw new Error("Incomplete Photon message header.");
+        const message = new BinaryReader(p.ReadBytes(commandLength));
+        const signature = message.ReadByte();
+        const messageType = message.ReadByte();
+        if(signature !== 243) throw new Error("Invalid Photon message signature.");
+        if((messageType & 0x80) !== 0) return;
 
-        // Saltamos el Signature Byte de Photon (usualmente 0xF3)
-        p.position++;
-        commandLength--;
-
-        let messageType = p.ReadByte();
-        commandLength--;
-
-        let operationLength = commandLength;
-
-        let payload = new Protocol16.Stream(commandLength);
-        payload.writeBuffer(p.buf, p.position, commandLength);
-
-        p.position += operationLength;
-
-        if(this.debug){
-            console.log("HANDLE SEND RELIABLE POST READ: ", "POSITION: ", p.position, commandLength, messageType, operationLength, payload);
-        }
-
+        const payload = new Protocol16.Stream(0);
+        payload.setBuffer(message.ReadBytes(message.remaining));
+        let context;
         switch(messageType) {
             case this.messageType.OperationRequest:
-                this.events.emitPacketEvent(
-                    this.messageType.OperationRequest,
-                    Protocol18Deserializer.deserializeOperationRequest(payload)
-                );
-            break;
-
+                context = Protocol18Deserializer.deserializeOperationRequest(payload);
+                break;
             case this.messageType.OperationResponse:
-                this.events.emitPacketEvent(
-                    this.messageType.OperationResponse,
-                    Protocol18Deserializer.deserializeOperationResponse(payload)
-                );
-            break;
-
+                context = Protocol18Deserializer.deserializeOperationResponse(payload);
+                break;
             case this.messageType.Event:
-                this.events.emitPacketEvent(
-                    this.messageType.Event,
-                    Protocol18Deserializer.deserializeEventData(payload, p)
-                );
-            break;
+                context = Protocol18Deserializer.deserializeEventData(payload);
+                break;
+            default:
+                return;
         }
+
+        if(payload.remaining !== 0) throw new Error(`Unread Photon payload: ${payload.remaining} byte(s).`);
+        this.events.emitPacketEvent(messageType, context);
     }
 
     checkBytesPlus(p, bytes){
@@ -258,62 +233,114 @@ export class AODecoder {
         return -1;
     }
 
-    handleSendFragment(p, commandLength) {
-        if(this.debug){
-            console.log("HANDLE SEND FRAGMENT START: ", "POSITION: ", p.position, commandLength);
+    handleSendFragment(p, commandLength, context = {}) {
+        if(commandLength <= 20 || commandLength > p.remaining) {
+            throw new Error("Invalid fragment command length.");
         }
         const startSequenceNumber = p.ReadUInt32();
-        commandLength -= 4;
         const fragmentCount = p.ReadUInt32();
-        commandLength -= 4;
         const fragmentNumber = p.ReadUInt32();
-        commandLength -= 4;
         const totalLength = p.ReadUInt32();
-        commandLength -= 4;
         const fragmentOffset = p.ReadUInt32();
-        commandLength -= 4;
+        const fragmentLength = commandLength - 20;
 
-        let fragmentLength = commandLength;
-
-        if(this.debug){
-            console.log("HANDLE SEND POST READ: ", "POSITION: ", p.position, commandLength, "|", startSequenceNumber, fragmentCount, fragmentNumber, totalLength, fragmentOffset);
+        if(totalLength <= 0 || totalLength > this.maxSegmentLength || fragmentCount <= 0 || fragmentCount > this.maxFragmentCount || fragmentCount > totalLength || fragmentNumber >= fragmentCount || fragmentOffset > totalLength || fragmentLength > totalLength - fragmentOffset) {
+            throw new Error("Invalid fragment range.");
         }
 
-        this.handleSegmentedPayload(startSequenceNumber, totalLength, fragmentLength, fragmentOffset, p);
+        const key = JSON.stringify([context.connection ?? "", context.peerId ?? 0, context.challenge ?? 0, context.channelId ?? 0, startSequenceNumber]);
+        this.handleSegmentedPayload(key, totalLength, fragmentLength, fragmentOffset, p, fragmentCount, fragmentNumber);
     }
 
     handleFinishedSegmentedPackage(totalPayload) {
-        let p = new BinaryReader(totalPayload);
-
+        const p = new BinaryReader(totalPayload);
         this.handleSendReliable(p, totalPayload.length);
     }
 
-    handleSegmentedPayload(startSequenceNumber, totalLength, fragmentLength, fragmentOffset, p) {
-        let segmentedPackage = this.getSegmentedPackage(startSequenceNumber, totalLength);
+    handleSegmentedPayload(key, totalLength, fragmentLength, fragmentOffset, p, fragmentCount, fragmentNumber) {
+        if(![totalLength, fragmentLength, fragmentOffset, fragmentCount, fragmentNumber].every(Number.isSafeInteger) || totalLength <= 0 || totalLength > this.maxSegmentLength || fragmentLength <= 0 || fragmentOffset < 0 || fragmentOffset + fragmentLength > totalLength || fragmentCount <= 0 || fragmentCount > this.maxFragmentCount || fragmentCount > totalLength || fragmentNumber < 0 || fragmentNumber >= fragmentCount) {
+            throw new Error("Invalid fragment range.");
+        }
+        const bytes = p.ReadBytes(fragmentLength);
+        if(this._completedSegments.has(key)) return;
+        const segmentedPackage = this.getSegmentedPackage(key, totalLength, fragmentCount);
+        const existing = segmentedPackage.fragments.get(fragmentNumber);
 
-        p.buf.copy(segmentedPackage.totalPayload, fragmentOffset, p.position, p.position + fragmentLength);
-        p.position += fragmentLength;
+        if(existing) {
+            if(existing.offset !== fragmentOffset || existing.length !== fragmentLength || !bytes.equals(segmentedPackage.totalPayload.subarray(fragmentOffset, fragmentOffset + fragmentLength))) {
+                this.removeSegment(key);
+                throw new Error("Conflicting duplicate fragment.");
+            }
+            segmentedPackage.lastSeen = Date.now();
+            return;
+        }
+
+        for(const fragment of segmentedPackage.fragments.values()) {
+            if(fragmentOffset < fragment.offset + fragment.length && fragment.offset < fragmentOffset + fragmentLength) {
+                this.removeSegment(key);
+                throw new Error("Overlapping fragments.");
+            }
+        }
+
+        bytes.copy(segmentedPackage.totalPayload, fragmentOffset);
+        segmentedPackage.fragments.set(fragmentNumber, { offset: fragmentOffset, length: fragmentLength });
         segmentedPackage.bytesWritten += fragmentLength;
+        segmentedPackage.lastSeen = Date.now();
 
-        if(segmentedPackage.bytesWritten >= segmentedPackage.totalLength) {
-            delete this._pendingSegments[startSequenceNumber];
+        if(segmentedPackage.fragments.size === fragmentCount && segmentedPackage.bytesWritten === totalLength) {
+            this.removeSegment(key);
+            this._completedSegments.set(key, Date.now());
+            if(this._completedSegments.size > this.maxPendingSegments) {
+                this._completedSegments.delete(this._completedSegments.keys().next().value);
+            }
             this.handleFinishedSegmentedPackage(segmentedPackage.totalPayload);
         }
     }
 
-    getSegmentedPackage(startSequenceNumber, totalLength) {
-        if(this._pendingSegments.hasOwnProperty(startSequenceNumber)) {
-            return this._pendingSegments[startSequenceNumber];
+    removeSegment(key) {
+        const segment = this._pendingSegments.get(key);
+        if(segment) {
+            this._pendingSegmentBytes -= segment.totalLength;
+            this._pendingSegments.delete(key);
+        }
+    }
+
+    cleanupSegments() {
+        const now = Date.now();
+        for(const [key, segment] of this._pendingSegments) {
+            if(now - segment.lastSeen >= this.segmentTimeout) this.removeSegment(key);
+        }
+        for(const [key, timestamp] of this._completedSegments) {
+            if(now - timestamp >= this.segmentTimeout) this._completedSegments.delete(key);
+        }
+    }
+
+    getSegmentedPackage(key, totalLength, fragmentCount) {
+        const existing = this._pendingSegments.get(key);
+        if(existing) {
+            if(existing.totalLength !== totalLength || existing.fragmentCount !== fragmentCount) {
+                this.removeSegment(key);
+                throw new Error("Incompatible fragment headers.");
+            }
+            return existing;
         }
 
-        // CORRECCIÓN 2: Buffer() está obsoleto en node, lo correcto para evitar crashes/leaks es alloc()
-        let buffer1 = Buffer.alloc(totalLength);
-        this._pendingSegments[startSequenceNumber] = {
-            totalLength,
-            bytesWritten: 0,
-            totalPayload: buffer1
-        };
+        while(this._pendingSegments.size >= this.maxPendingSegments || this._pendingSegmentBytes + totalLength > this.maxPendingSegmentBytes) {
+            const oldestKey = this._pendingSegments.keys().next().value;
+            if(oldestKey === undefined) throw new Error("Fragment assembly exceeds memory limit.");
+            this.removeSegment(oldestKey);
+        }
 
-        return this._pendingSegments[startSequenceNumber];
+        const segmentedPackage = {
+            totalLength,
+            fragmentCount,
+            bytesWritten: 0,
+            fragments: new Map(),
+            totalPayload: Buffer.alloc(totalLength),
+            lastSeen: Date.now()
+        };
+        this._pendingSegments.set(key, segmentedPackage);
+        this._pendingSegmentBytes += totalLength;
+        return segmentedPackage;
     }
 }

@@ -35,6 +35,17 @@ const Protocol18Type = {
     DoubleZero: 33,
     ByteZero: 34,
     Array: 0x40,
+    BooleanArray: 66,
+    ByteArray: 67,
+    ShortArray: 68,
+    FloatArray: 69,
+    DoubleArray: 70,
+    StringArray: 71,
+    CompressedIntArray: 73,
+    CompressedLongArray: 74,
+    CustomTypeArray: 83,
+    DictionaryArray: 84,
+    HashtableArray: 85,
     CustomTypeSlim: 0x80,
 };
 
@@ -70,137 +81,76 @@ class EventData {
     }
 }
 
-// Clase auxiliar para reemplazar el uso de System.IO.Stream
-class ByteBuffer {
-    constructor(buffer) {
-        this.buffer = buffer;
-        this.position = 0;
-    }
-
-    get remaining() {
-        return this.buffer.length - this.position;
-    }
-
-    ReadByte() {
-        if (this.position >= this.buffer.length) {
-            throw new Error("Unexpected end of stream.");
-        }
-        return this.buffer[this.position++];
-    }
-
-    ReadBytes(count) {
-        if (count === 0) return Buffer.alloc(0);
-        if (this.position + count > this.buffer.length) {
-            throw new Error(`Unable to Read ${count} byte(s); got ${this.remaining}.`);
-        }
-        const slice = this.buffer.subarray(this.position, this.position + count);
-        this.position += count;
-        return slice;
-    }
-
-    ReadInt16() {
-        const b = this.ReadBytes(2);
-        // Construcción Little-Endian coincidente con el C# original
-        return ((b[0] | (b[1] << 8)) << 16) >> 16; 
-    }
-
-    ReadUInt16() {
-        const b = this.ReadBytes(2);
-        return b[0] | (b[1] << 8);
-    }
-
-    ReadInt32() {
-        const b = this.ReadBytes(4);
-        // Construcción Big-Endian coincidente con el C# original
-        return (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3];
-    }
-
-    ReadSingle() {
-        const b = this.ReadBytes(4);
-        // C# hace reverse si es LittleEndian, indicando que el stream original es BigEndian
-        return b.ReadFloatBE(0);
-    }
-
-    ReadDouble() {
-        const b = this.ReadBytes(8);
-        return b.ReadDoubleBE(0);
-    }
-}
-
 export class Protocol18Deserializer {
     static deserializeOperationRequest(input) {
-        const operationCode = input.ReadByte();
+        const operationCode = this._ReadByte(input);
         const parameters = this._deserializeParameterTable(input);
         return new OperationRequest(operationCode, parameters);
     }
 
     static deserializeOperationResponse(input) {
-        const operationCode = input.ReadByte();
-        const returnCode = input.ReadInt16();
+        const operationCode = this._ReadByte(input);
+        const returnCode = this._ReadBytes(input, 2).readInt16LE(0);
         let debugMessage = "";
 
-        if (input.remaining > 0) {
-            const debugValue = this.deserialize(input, input.ReadByte());
-            debugMessage = typeof debugValue === 'string' ? debugValue : "";
-        }
+        const debugValue = this.deserializeAuto(input);
+        debugMessage = typeof debugValue === 'string' ? debugValue : "";
 
         const parameters = this._deserializeParameterTable(input);
         return new OperationResponse(operationCode, returnCode, debugMessage, parameters);
     }
 
     static deserializeEventData(input, p) {
-        let code = input.ReadByte();
+        let code = this._ReadByte(input);
         let parameters = this._deserializeParameterTable(input, p);
 
         return new EventData(code, parameters);
     }
 
     static deserializeAuto(input) {
-        return this.deserialize(input, input.ReadByte());
+        return this.deserialize(input, this._ReadByte(input));
     }
 
     static deserialize(input, typeCode) {
-        if (typeCode >= Protocol18Type.CustomTypeSlim) {
+        if (typeCode >= Protocol18Type.CustomTypeSlim && typeCode <= 228) {
             return this._deserializeCustom(input, typeCode);
         }
 
         switch (typeCode) {
-            case Protocol18Type.Unknown:
             case Protocol18Type.Null:
                 return null;
             case Protocol18Type.Boolean:
-                return input.ReadByte() !== 0;
+                return this._ReadByte(input) !== 0;
             case Protocol18Type.Byte:
-                return input.ReadByte();
+                return this._ReadByte(input);
             case Protocol18Type.Short:
-                return input.ReadInt16();
+                return this._ReadBytes(input, 2).readInt16LE(0);
             case Protocol18Type.Float:
-                return input.ReadFloat();
+                return this._ReadBytes(input, 4).readFloatLE(0);
             case Protocol18Type.Double:
-                return input.ReadDouble();
+                return this._ReadBytes(input, 8).readDoubleLE(0);
             case Protocol18Type.String:
-                let r = this._ReadString(input);
-                return r
+                return this._ReadString(input);
             case Protocol18Type.CompressedInt:
                 return this._ReadCompressedInt32(input);
             case Protocol18Type.CompressedLong:
                 return this._ReadCompressedInt64(input);
             case Protocol18Type.Int1:
-                return input.ReadByte();
+                return this._ReadByte(input);
             case Protocol18Type.Int1Negative:
-                return -input.ReadByte();
+                return -this._ReadByte(input);
             case Protocol18Type.Int2:
-                return input.ReadUInt16();
+                return this._ReadBytes(input, 2).readUInt16LE(0);
             case Protocol18Type.Int2Negative:
-                return -input.ReadUInt16();
+                return -this._ReadBytes(input, 2).readUInt16LE(0);
             case Protocol18Type.Long1:
-                return BigInt(input.ReadByte());
+                return BigInt(this._ReadByte(input));
             case Protocol18Type.Long1Negative:
-                return -BigInt(input.ReadByte());
+                return -BigInt(this._ReadByte(input));
             case Protocol18Type.Long2:
-                return BigInt(input.ReadUInt16());
+                return BigInt(this._ReadBytes(input, 2).readUInt16LE(0));
             case Protocol18Type.Long2Negative:
-                return -BigInt(input.ReadUInt16());
+                return -BigInt(this._ReadBytes(input, 2).readUInt16LE(0));
             case Protocol18Type.Custom:
                 return this._deserializeCustom(input, 0);
             case Protocol18Type.Dictionary:
@@ -233,51 +183,103 @@ export class Protocol18Deserializer {
                 return 0;
             case Protocol18Type.Array:
                 return this._deserializeNestedArray(input);
+            case Protocol18Type.BooleanArray:
+            case Protocol18Type.ByteArray:
+            case Protocol18Type.ShortArray:
+            case Protocol18Type.FloatArray:
+            case Protocol18Type.DoubleArray:
+            case Protocol18Type.StringArray:
+            case Protocol18Type.CompressedIntArray:
+            case Protocol18Type.CompressedLongArray:
+            case Protocol18Type.CustomTypeArray:
+            case Protocol18Type.DictionaryArray:
+            case Protocol18Type.HashtableArray:
+                return this._deserializeTypedArray(input, typeCode & ~Protocol18Type.Array);
             default:
-                if ((typeCode & Protocol18Type.Array) === Protocol18Type.Array) {
-                    return this._deserializeTypedArray(input, typeCode & ~Protocol18Type.Array);
-                }
                 throw new Error(`Type code: ${typeCode} not implemented.`);
         }
     }
 
     static _deserializeParameterTable(input, p) {
-        const dictionarySize = this._ReadCount(input);
+        const dictionarySize = this._ReadByte(input);
         const dictionary = new Map();
 
         for (let i = 0; i < dictionarySize; i++) {
-            const key = input.ReadByte();
-            const valueTypeCode = input.ReadByte();
+            const key = this._ReadByte(input);
+            const valueTypeCode = this._ReadByte(input);
             try {
                 const value = this.deserialize(input, valueTypeCode);
                 dictionary.set(key, value);
             } catch (ex) {
-                throw new Error(`Failed to deserialize parameter key=${key} valueType=0x${valueTypeCode} remaining=${input.remaining}. Original: ${ex.message}`);
+                throw new Error(`Failed to deserialize parameter key=${key} valueType=0x${valueTypeCode} remaining=${this._Remaining(input)}. Original: ${ex.message}`);
             }
         }
         return dictionary;
     }
 
+    static _deserializeDictionaryType(input) {
+        const keyTypeCode = this._ReadByte(input);
+        let valueTypeCode = this._ReadByte(input);
+
+        if (valueTypeCode === Protocol18Type.Dictionary) {
+            this._deserializeDictionaryType(input);
+        } else if (valueTypeCode === Protocol18Type.Array) {
+            // La cabecera describe el array; cada valor incluye su propio tipo.
+            let elementTypeCode = this._ReadByte(input);
+            while (elementTypeCode === Protocol18Type.Array) {
+                elementTypeCode = this._ReadByte(input);
+            }
+            valueTypeCode = Protocol18Type.Unknown;
+        }
+
+        return { keyTypeCode, valueTypeCode };
+    }
+
     static _deserializeDictionary(input) {
-        const keyTypeCode = input.ReadByte();
-        const valueTypeCode = input.ReadByte();
+        const { keyTypeCode, valueTypeCode } = this._deserializeDictionaryType(input);
+        return this._deserializeDictionaryElements(input, keyTypeCode, valueTypeCode);
+    }
+
+    static _deserializeDictionaryElements(input, keyTypeCode, valueTypeCode) {
         const dictionarySize = this._ReadCount(input);
         const output = new Map();
 
         for (let i = 0; i < dictionarySize; i++) {
-            const key = this.deserialize(input, keyTypeCode === 0 ? input.ReadByte() : keyTypeCode);
-            const value = this.deserialize(input, valueTypeCode === 0 ? input.ReadByte() : valueTypeCode);
+            const key = this.deserialize(input, keyTypeCode === Protocol18Type.Unknown ? this._ReadByte(input) : keyTypeCode);
+            const value = this.deserialize(input, valueTypeCode === Protocol18Type.Unknown ? this._ReadByte(input) : valueTypeCode);
             output.set(key, value);
         }
         return output;
     }
 
+    static _deserializeDictionaryArray(input) {
+        const { keyTypeCode, valueTypeCode } = this._deserializeDictionaryType(input);
+        const size = this._ReadCount(input);
+        this._EnsureRemaining(input, size);
+        const result = new Array(size);
+
+        for (let i = 0; i < size; i++) {
+            result[i] = this._deserializeDictionaryElements(input, keyTypeCode, valueTypeCode);
+        }
+        return result;
+    }
+
     static _deserializeHashtable(input) {
-        return this._deserializeDictionary(input); // En JS, Map cumple la función de ambos (Hashtable y Dictionary)
+        const size = this._ReadCount(input);
+        this._EnsureRemaining(input, size * 2);
+        const output = new Map();
+
+        for (let i = 0; i < size; i++) {
+            const key = this.deserializeAuto(input);
+            const value = this.deserializeAuto(input);
+            output.set(key, value);
+        }
+        return output;
     }
 
     static _deserializeObjectArray(input) {
         const size = this._ReadCount(input);
+        this._EnsureRemaining(input, size);
         const result = new Array(size);
         for (let i = 0; i < size; i++) {
             result[i] = this.deserializeAuto(input);
@@ -287,40 +289,39 @@ export class Protocol18Deserializer {
 
     static _deserializeNestedArray(input) {
         const size = this._ReadCount(input);
-        let typeCode = input.ReadByte();
+        this._EnsureRemaining(input, size);
         const result = new Array(size);
 
         for (let i = 0; i < size; i++) {
-            const itemStart = input.position;
+            const typeCode = this._ReadByte(input);
             try {
                 result[i] = this.deserialize(input, typeCode);
-                if(i+1 < size){
-                    typeCode = input.ReadByte();
-                }
             } catch (ex) {
-                input.position = itemStart;
-                const repeatedValue = this._tryDeserializeNestedItemWithRepeatedTypeCode(input, typeCode);
-                
-                if (repeatedValue !== undefined) {
-                    result[i] = repeatedValue;
-                    continue;
-                }
-
-                input.position = itemStart;
-                throw new Error(`Failed to deserialize nested array item index=${i} type=0x${typeCode.toString(16)} size=${size} remaining=${input.remaining}. Original: ${ex.message}`);
+                throw new Error(`Failed to deserialize nested array item index=${i} type=0x${typeCode.toString(16)} size=${size} remaining=${this._Remaining(input)}. Original: ${ex.message}`);
             }
         }
         return result;
     }
 
     static _deserializeTypedArray(input, elementTypeCode) {
+        if (elementTypeCode === Protocol18Type.Dictionary) {
+            return this._deserializeDictionaryArray(input);
+        }
+
         const size = this._ReadCount(input);
+        // Cada elemento necesita al menos un byte, salvo los booleanos empaquetados.
+        let byteLength = size;
+        if (elementTypeCode === Protocol18Type.Boolean) byteLength = Math.ceil(size / 8);
+        if (elementTypeCode === Protocol18Type.Short) byteLength = size * 2;
+        if (elementTypeCode === Protocol18Type.Float) byteLength = size * 4;
+        if (elementTypeCode === Protocol18Type.Double) byteLength = size * 8;
+        this._EnsureRemaining(input, byteLength);
         try {
             switch (elementTypeCode) {
                 case Protocol18Type.Boolean: {
                     const result = new Array(size);
                     const packedByteCount = Math.floor((size + 7) / 8);
-                    const packed = input.ReadBytes(packedByteCount);
+                    const packed = this._ReadBytes(input, packedByteCount);
                     for (let i = 0; i < size; i++) {
                         const byteIndex = Math.floor(i / 8);
                         const bitIndex = i % 8;
@@ -329,20 +330,20 @@ export class Protocol18Deserializer {
                     return result;
                 }
                 case Protocol18Type.Byte:
-                    return Array.from(input.ReadBytes(size));
+                    return Array.from(this._ReadBytes(input, size));
                 case Protocol18Type.Short: {
                     const result = new Array(size);
-                    for (let i = 0; i < size; i++) result[i] = input.ReadInt16();
+                    for (let i = 0; i < size; i++) result[i] = this._ReadBytes(input, 2).readInt16LE(0);
                     return result;
                 }
                 case Protocol18Type.Float: {
                     const result = new Array(size);
-                    for (let i = 0; i < size; i++) result[i] = input.ReadFloat();
+                    for (let i = 0; i < size; i++) result[i] = this._ReadBytes(input, 4).readFloatLE(0);
                     return result;
                 }
                 case Protocol18Type.Double: {
                     const result = new Array(size);
-                    for (let i = 0; i < size; i++) result[i] = input.ReadDouble();
+                    for (let i = 0; i < size; i++) result[i] = this._ReadBytes(input, 8).readDoubleLE(0);
                     return result;
                 }
                 case Protocol18Type.String: {
@@ -351,14 +352,9 @@ export class Protocol18Deserializer {
                     return result;
                 }
                 case Protocol18Type.Custom: {
-                    const customType = input.ReadByte();
+                    const customType = this._ReadByte(input);
                     const result = new Array(size);
                     for (let i = 0; i < size; i++) result[i] = this._deserializeCustomPayload(input, customType);
-                    return result;
-                }
-                case Protocol18Type.Dictionary: {
-                    const result = new Array(size);
-                    for (let i = 0; i < size; i++) result[i] = this._deserializeDictionary(input);
                     return result;
                 }
                 case Protocol18Type.Hashtable: {
@@ -383,98 +379,68 @@ export class Protocol18Deserializer {
                 }
             }
         } catch (ex) {
-            throw new Error(`Failed to deserialize typed array elementType=0x${elementTypeCode.toString(16)} size=${size} remaining=${input.remaining}. Original: ${ex.message}`);
+            throw new Error(`Failed to deserialize typed array elementType=0x${elementTypeCode.toString(16)} size=${size} remaining=${this._Remaining(input)}. Original: ${ex.message}`);
         }
-    }
-
-    static _tryDeserializeNestedItemWithRepeatedTypeCode(input, typeCode) {
-        const start = input.position;
-        try {
-            if (!this._isNestedCompressedArrayType(typeCode) || input.ReadByte() !== typeCode) {
-                input.position = start;
-                return undefined;
-            }
-            return this.deserialize(input, typeCode);
-        } catch {
-            input.position = start;
-            return undefined;
-        }
-    }
-
-    static _isNestedCompressedArrayType(typeCode) {
-        return typeCode === (Protocol18Type.Array | Protocol18Type.CompressedInt) ||
-               typeCode === (Protocol18Type.Array | Protocol18Type.CompressedLong);
     }
 
     static _deserializeCustom(input, gpType) {
         const isSlimCustomType = gpType >= Protocol18Type.CustomTypeSlim;
-        const customType = isSlimCustomType ? (gpType & 0x7F) : input.ReadByte();
-        return this._deserializeCustomPayload(input, customType, isSlimCustomType);
+        const customType = isSlimCustomType ? (gpType & 0x7F) : this._ReadByte(input);
+        return this._deserializeCustomPayload(input, customType);
     }
 
-    static _deserializeCustomPayload(input, customType, isSlimCustomType = false) {
-        const start = input.position;
+    static _deserializeCustomPayload(input, customType) {
         const size = this._ReadCount(input);
-
-        if (size < 0 || size > input.remaining) {
-            if (isSlimCustomType) {
-                input.position = start;
-                return Array.from(input.ReadBytes(input.remaining));
-            }
+        if (size > this._Remaining(input)) {
             throw new Error(`Custom type ${customType} reported invalid size ${size}.`);
         }
-        return Array.from(input.ReadBytes(size));
+        return Array.from(this._ReadBytes(input, size));
     }
 
     static _ReadString(input) {
-        const start = input.position;
-        const compressedLength = this._tryReadCompressedLength(input);
-        let s;
-        if (compressedLength !== null && compressedLength <= input.remaining) {
-            s = input.ReadBytes(compressedLength).toString('utf8');
-            return s;
-        }
-
-        input.position = start;
-        const lengthType = input.ReadByte();
-        let length;
-
-        switch (lengthType) {
-            case 0: return "";
-            case 1: length = input.ReadByte(); break;
-            case 2: length = input.ReadUInt16(); break;
-            case 4: length = input.ReadInt32(); break;
-            default: throw new Error(`Received string type with unsupported length: ${lengthType}`);
-        }
-
-        if (length < 0 || length > input.remaining) {
-            throw new Error(`Received invalid string length: ${length}`);
-        }
-
-        s = input.ReadBytes(length).toString('utf8');
-        return s
+        const length = this._ReadCount(input);
+        return this._ReadBytes(input, length).toString('utf8');
     }
 
-    static _tryReadCompressedLength(input) {
-        const start = input.position;
-        try {
-            const compressed = this._ReadCompressedUInt32(input);
-            // JS Number type limit check similar to int.MaxValue
-            if (compressed > 2147483647) {
-                input.position = start;
-                return null;
-            }
-            return compressed;
-        } catch {
-            input.position = start;
-            return null;
+    static _Remaining(input) {
+        // Stream puede limitar la longitud lógica sin reducir su buffer.
+        const length = input.length ?? input.buffer?.length ?? input.buf?.length;
+        const remaining = length === undefined ? input.remaining : length - input.position;
+        return input.remaining === undefined ? remaining : Math.min(remaining, input.remaining);
+    }
+
+    static _EnsureRemaining(input, count) {
+        const remaining = this._Remaining(input);
+        if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(remaining) || count > remaining) {
+            throw new Error(`Unable to Read ${count} byte(s); got ${remaining}.`);
         }
+    }
+
+    static _ReadByte(input) {
+        this._EnsureRemaining(input, 1);
+        const value = input.ReadByte();
+        if (!Number.isInteger(value) || value < 0 || value > 255) {
+            throw new Error("Unexpected end of stream.");
+        }
+        return value;
+    }
+
+    static _ReadBytes(input, count) {
+        this._EnsureRemaining(input, count);
+        if (count === 0) return Buffer.alloc(0);
+        const bytes = input.ReadBytes(count);
+        if (bytes.length !== count) {
+            throw new Error(`Unable to Read ${count} byte(s); got ${bytes.length}.`);
+        }
+        return bytes;
     }
 
     static _ReadCount(input) {
-        const count = this._tryReadCompressedLength(input);
-        if (count !== null) return count;
-        throw new Error("Failed to Read compressed Protocol18 count.");
+        const count = this._ReadCompressedUInt32(input);
+        if (count > 2147483647) {
+            throw new Error(`Invalid Protocol18 count: ${count}.`);
+        }
+        return count;
     }
 
     static _ReadCompressedUInt32(input) {
@@ -482,15 +448,16 @@ export class Protocol18Deserializer {
         let shift = 0;
 
         while (shift < 35) {
-            const current = input.ReadByte();
+            const current = this._ReadByte(input);
+            if (shift === 28 && (current & 0xF0) !== 0) {
+                throw new Error("Compressed UInt32 is too large.");
+            }
             value |= (current & 0x7F) << shift;
             if ((current & 0x80) === 0) {
-                return value; // Cast a Unsigned Int32
+                return value >>> 0;
             }
             shift += 7;
         }
-        //return 0;
-        //I don't know why this exact event is causing such drama
         throw new Error("Compressed UInt32 is too large.");
     }
 
@@ -499,7 +466,10 @@ export class Protocol18Deserializer {
         let shift = 0n;
 
         while (shift < 70n) {
-            const current = BigInt(input.ReadByte());
+            const current = BigInt(this._ReadByte(input));
+            if (shift === 63n && (current & 0xFEn) !== 0n) {
+                throw new Error("Compressed UInt64 is too large.");
+            }
             value |= (current & 0x7Fn) << shift;
             if ((current & 0x80n) === 0n) {
                 return value;

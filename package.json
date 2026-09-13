@@ -16,5 +16,8 @@
   },
   "keywords": [],
   "author": "Revalto, Eryos, ",
-  "license": "ISC"
+  "license": "ISC",
+  "allowScripts": {
+    "cap@0.2.1": true
+  }
 }

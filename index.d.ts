@@ -59,6 +59,12 @@ export class BinaryReader{
     encoding:string;
     length:number;
     position:number;
+    readonly remaining:number;
+    constructor(buf:Buffer, isBig?:boolean, encoding?:string);
+    ensureRemaining(count:number):void;
+    setPosition(position:number):void;
+    ReadByte():number;
+    ReadSingle():number;
 
     /**
      * Generic read function, reads the specified amount of bytes
@@ -127,6 +133,13 @@ export interface MessageType{
     Event:"4";
 }
 
+export interface PhotonPacketContext{
+    connection?:string;
+    peerId?:number;
+    challenge?:number;
+    channelId?:number;
+}
+
 export class AODecoder{
     events:OnPacketEvent;
     debug:boolean;
@@ -137,10 +150,10 @@ export class AODecoder{
     Deserializer:any;
     _pendingSegments:any
     constructor(events:OnPacketEvent, debug:boolean);
-    packetHandler(buf:Buffer):void;
-    handleCommand(p:Buffer):void;
-    handleSendReliable(p:Buffer, commandLength:number):void;
-    handleSendFragment(p:Buffer, commandLength:number):void;
+    packetHandler(buf:Buffer, connection?:string):void;
+    handleCommand(p:BinaryReader, context?:PhotonPacketContext):void;
+    handleSendReliable(p:BinaryReader, commandLength:number):void;
+    handleSendFragment(p:BinaryReader, commandLength:number, context?:PhotonPacketContext):void;
     handleFinishedSegmentedPackage(totalPayload:any):void;
-    handleSegmentedPayload(startSequenceNumber:any, totalLength:any, fragmentLength:any, fragmentOffset:any, p:Buffer):void;
+    handleSegmentedPayload(key:string, totalLength:number, fragmentLength:number, fragmentOffset:number, p:BinaryReader, fragmentCount:number, fragmentNumber:number):void;
 }

@@ -1,6 +1,6 @@
 export class Stream {
     constructor(length) {
-        this.buffer = new Buffer(length);
+        this.buffer = Buffer.alloc(length);
         this.position = 0;
         this._length = null;
 
@@ -16,19 +16,26 @@ export class Stream {
     }
 
     setLength(length) {
-        if(this.length > length) {
-            this._length = length;
+        if(!Number.isSafeInteger(length) || length < 0 || length > this.buffer.length) {
+            throw new Error(`Invalid length: ${length}.`);
         }
+        this._length = length;
+        this.position = Math.min(this.position, length);
     }
 
     setBuffer(buffer) {
         this.buffer = buffer;
         this._length = null;
+        this.position = 0;
     }
 
     writeBuffer(buffer, offset, length) {
+        if(!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 || offset + length > buffer.length || length > this.buffer.length) {
+            throw new Error("Invalid buffer range.");
+        }
         buffer.copy(this.buffer, 0, offset, offset + length);
         this._length = length;
+        this.position = 0;
     }
 
     getPosition() {
@@ -36,43 +43,38 @@ export class Stream {
     }
 
     setPosition(position) {
-        if(this.length > position) {
-            this.position = position;
+        if(!Number.isSafeInteger(position) || position < 0 || position > this.length) {
+            throw new Error(`Invalid position: ${position}.`);
         }
+        this.position = position;
     }
 
     _Read(buffer, offset, count) {
-        const dif = this.length - this.position;
-        if(div <= 0) {
-            return 0;
+        if(!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(count) || count < 0 || offset + count > buffer.length) {
+            throw new Error("Invalid buffer range.");
         }
-
-        if(count > dif) {
-            count = dif;
-        }
-
-        // Buffer.BlockCopy(_buffer, _position, buffer, offset, count);
-
+        this.ensureRemaining(0);
+        count = Math.min(count, this.remaining);
+        this.buffer.copy(buffer, offset, this.position, this.position + count);
         this.position += count;
-
         return count;
     }
 
-    Read(byte, func) {
-        if(this.length < byte || isNaN(this.position)) {
-            return -1;
+    ensureRemaining(count) {
+        if(!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(this.position) || this.position < 0 || count > this.remaining) {
+            throw new Error(`Unable to Read ${count} byte(s); got ${this.remaining}.`);
         }
+    }
 
-        if(this.position >= this.length) return -1;
-
-        let value = this.buffer[func](this.position);
+    Read(byte, func) {
+        this.ensureRemaining(byte);
+        const value = this.buffer[func](this.position);
         this.position += byte;
-
         return value;
     }
 
     get remaining() {
-        return this.buffer.length - this.position;
+        return this.length - this.position;
     }
 
     ReadByte() {
@@ -112,15 +114,11 @@ export class Stream {
     }
 
     ReadSingle() {
-        const b = this.ReadBytes(4);
-        // C# hace reverse si es LittleEndian, indicando que el stream original es BigEndian
-        return b.readFloatBE(0);
+        return this.ReadFloat();
     }
 
     ReadLong() {
-        if(this.length < 8) {
-            return -1;
-        }
+        this.ensureRemaining(8);
 
         const low = this.buffer.readInt32BE(this.position + 4);
         let n = this.buffer.readInt32BE(this.position) * 4294967296.0 + low;
@@ -135,6 +133,7 @@ export class Stream {
     }
 
     ReadString(length) {
+        this.ensureRemaining(length);
         const value = this.buffer.toString('UTF8', this.position, this.position + length);
         this.position += length;
 
@@ -142,14 +141,9 @@ export class Stream {
     }
 
     ReadBytes(len) {
-        if((this.position + len) > this.length) {
-            return new Buffer(0);
-        }
-
-        let value = new Buffer(len);
-        this.buffer.copy(value, 0, this.position, this.position + len);
+        this.ensureRemaining(len);
+        const value = Buffer.from(this.buffer.subarray(this.position, this.position + len));
         this.position += len;
-
         return value;
     }
 }
