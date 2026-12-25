@@ -8,6 +8,8 @@ Cómo se detectó cada error:
 - **Leído**: visto al revisar el código, sin reproducirlo.
 - **Contrastado**: comparado con [albiondata-client](https://github.com/ao-data/albiondata-client).
 
+**Estado:** los 15 están corregidos en la versión 4.0.0. Los de comportamiento (1 a 9 y 12) tienen pruebas en `test/`; falta confirmar el resultado con tráfico real.
+
 > El código activo decodifica **Protocol18**. Lo que quedaba de Protocol16 no se utilizaba.
 
 ## Críticos

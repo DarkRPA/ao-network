@@ -1,13 +1,22 @@
 {
   "name": "ao-network-revitalized",
-  "version": "3.1.0",
-  "description": "A modern Albion Online Packet Sniffer. Forked from revalto/ao-network",
-  "main": "app.js",
+  "version": "4.0.0",
+  "description": "Typed Albion Online packet sniffer with named event and operation properties. Forked from Revalto/ao-network",
   "type": "module",
-  "dependencies": {
-    "cap": "^0.2.1",
-    "network": "^0.7.0"
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "docs/creditos.md",
+    "docs/migracion-v4.md",
+    "docs/propiedades-conocidas.md"
+  ],
   "scripts": {
     "typecheck": "tsc --project tsconfig.json",
     "build": "tsc --project tsconfig.build.json",
@@ -17,17 +26,29 @@
     "docs:properties": "node tools/generatePropertyDocs.ts",
     "prepack": "npm run build"
   },
-  "keywords": [],
-  "author": "Revalto, Eryos, ",
+  "keywords": [
+    "albion-online",
+    "photon",
+    "packet-sniffer",
+    "typescript"
+  ],
+  "author": "Revalto, Eryos",
   "license": "GPL-3.0-only",
-  "allowScripts": {
-    "cap@0.2.1": true
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DarkRPA/ao-network.git"
   },
   "engines": {
     "node": ">=22"
   },
+  "dependencies": {
+    "cap": "^0.2.1"
+  },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^7.1.2"
+  },
+  "allowScripts": {
+    "cap@0.2.1": true
   }
 }
