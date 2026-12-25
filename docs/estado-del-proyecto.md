@@ -17,8 +17,8 @@ Reescribir ao-network en TypeScript (versión 4.0.0), corregir los [errores enco
 
 - [x] 1. Guardar las tablas de códigos actualizadas
 - [x] 2. Documentar los errores
-- [ ] 3. Licencia y créditos
-- [ ] 4. Configuración de TypeScript y tablas de datos
+- [x] 3. Licencia y créditos
+- [x] 4. Configuración de TypeScript y tablas de datos
 - [ ] 5. `protocol18/`
 - [ ] 6. `photon/`
 - [ ] 7. `messages/` y `capture/`
