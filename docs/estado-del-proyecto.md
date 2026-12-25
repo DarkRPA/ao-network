@@ -20,7 +20,7 @@ Reescribir ao-network en TypeScript (versión 4.0.0), corregir los [errores enco
 - [x] 3. Licencia y créditos
 - [x] 4. Configuración de TypeScript y tablas de datos
 - [x] 5. `protocol18/`
-- [ ] 6. `photon/`
+- [x] 6. `photon/`
 - [ ] 7. `messages/` y `capture/`
 - [ ] 8. `definitions/`
 - [ ] 9. `AlbionSniffer`, ejemplo e inspector
