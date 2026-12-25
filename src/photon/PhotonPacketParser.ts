@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import type { PhotonMessage } from "../protocol18/PhotonValue.ts";
 import { Protocol18Deserializer } from "../protocol18/Protocol18Deserializer.ts";
 import { BinaryReader } from "./BinaryReader.ts";
@@ -177,9 +178,13 @@ export class PhotonPacketParser {
         }
     }
 
-    /** Photon reenvía los comandos fiables cuya confirmación no llega a tiempo. */
+    /**
+     * Photon reenvía los comandos fiables cuya confirmación no llega a tiempo. También se compara
+     * el contenido, para no perder un mensaje nuevo si la numeración vuelve a empezar.
+     */
     private isRetransmission(command: PhotonCommand, channelScope: string): boolean {
-        const commandKey = `${channelScope}|${command.sequenceNumber}`;
+        const contentHash = hash("sha1", command.payload);
+        const commandKey = `${channelScope}|${command.sequenceNumber}|${contentHash}`;
         if (this.processedCommands.has(commandKey)) {
             return true;
         }

@@ -65,6 +65,12 @@ test("entrega peticiones, respuestas y eventos en orden", function deliversEvery
     assert.deepEqual(listener.errors, []);
 });
 
+test("entrega mensajes distintos aunque repitan el número de secuencia", function keepsDifferentMessagesWithSameSequence() {
+    const { parser, listener } = createParser();
+    parser.parse(buildPacket([buildReliableCommand(buildNumberedEvent(5), 0), buildReliableCommand(buildNumberedEvent(6), 0)]), CONNECTION);
+    assert.equal(listener.messages.length, 2);
+});
+
 test("error 5: descarta un comando fiable retransmitido", function ignoresRetransmissions() {
     const { parser, listener, clock } = createParser();
     const packet = buildPacket([buildReliableCommand(buildNumberedEvent(5), 77)]);
