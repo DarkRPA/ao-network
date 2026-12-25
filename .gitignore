@@ -1,4 +1,6 @@
 node_modules
+dist
+inspector-reports
 .idea
 main.js
 package-lock*

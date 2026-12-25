@@ -4,20 +4,27 @@
   "description": "A modern Albion Online Packet Sniffer. Forked from revalto/ao-network",
   "main": "app.js",
   "type": "module",
-  "directories": {
-    "test": "test"
-  },
   "dependencies": {
     "cap": "^0.2.1",
     "network": "^0.7.0"
   },
   "scripts": {
-    "example": "node example"
+    "typecheck": "tsc --project tsconfig.json",
+    "build": "tsc --project tsconfig.build.json",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "prepack": "npm run build"
   },
   "keywords": [],
   "author": "Revalto, Eryos, ",
-  "license": "ISC",
+  "license": "GPL-3.0-only",
   "allowScripts": {
     "cap@0.2.1": true
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^7.1.2"
   }
 }
