@@ -12,6 +12,9 @@
     "typecheck": "tsc --project tsconfig.json",
     "build": "tsc --project tsconfig.build.json",
     "test": "node --test \"test/**/*.test.ts\"",
+    "example": "node examples/live-capture.ts",
+    "inspect": "node tools/inspect.ts",
+    "docs:properties": "node tools/generatePropertyDocs.ts",
     "prepack": "npm run build"
   },
   "keywords": [],
